@@ -43,7 +43,7 @@ The pretrained weights come from supervised training on COCO 2017. This reposito
 What this repository adds to the upstream weights:
 
 - `verify_snapshot` and `stage_missing_files`: manifest checks and staging of the pinned files, both refusing to run if `MODEL_REVISION` is ever reset to the `"unpinned"` sentinel;
-- `ConditionalDetrDetectionPipeline.from_pretrained`: loading from the verified directory only, with `trust_remote_code=False`, `local_files_only=True` and `use_pretrained_backbone=False`;
+- `ConditionalDetrDetectionPipeline.from_pretrained`: loading from the verified directory only, with `trust_remote_code=False`, `local_files_only=True` and, on transformers 4.x only, `use_pretrained_backbone=False` (5.x removed the keyword and reads the backbone from the snapshot);
 - `detect` and `detect_many`: input checks, threshold checks, and score-sorted pixel-space output;
 - `validate_inputs`, `validate_dataset`, `read_detection_records` and `evaluation_report`: the validation and single-image evaluation stages;
 - `finetune`, `evaluate` (package-local `average_precision`), `save_artifact`, `apply_artifact` and `load_artifact`: the bounded adaptation workflow and its SafeTensors adapter;
@@ -170,7 +170,7 @@ Some sensitive uses are foreseeable although not intended: pedestrian detection 
 
 ###### Mitigations
 
-- **Supply-chain integrity:** while `MODEL_REVISION` is `"unpinned"`, `verify_snapshot`, `stage_missing_files` and `from_pretrained` raise before any download or model import. Once pinned, `stage_missing_files` refuses a manifest whose `modelId` or `revision` differs from the package constants. It fetches only manifest-listed files, and only with `allow_download=True`. `verify_snapshot` checks every file's byte size and SHA-256 and refuses an entry with no recorded digest. `from_pretrained` loads only the verified directory, with `local_files_only=True`, `trust_remote_code=False` and `use_pretrained_backbone=False`. The upstream `pytorch_model.bin` pickle is not in the manifest and is never staged.
+- **Supply-chain integrity:** while `MODEL_REVISION` is `"unpinned"`, `verify_snapshot`, `stage_missing_files` and `from_pretrained` raise before any download or model import. Once pinned, `stage_missing_files` refuses a manifest whose `modelId` or `revision` differs from the package constants. It fetches only manifest-listed files, and only with `allow_download=True`. `verify_snapshot` checks every file's byte size and SHA-256 and refuses an entry with no recorded digest. `from_pretrained` loads only the verified directory, with `local_files_only=True`, `trust_remote_code=False` and, on transformers 4.x, `use_pretrained_backbone=False`. The upstream `pytorch_model.bin` pickle is not in the manifest and is never staged.
 - **Tests of those refusals:** tests assert that an unpinned package, a missing snapshot and a tampered digest are all refused before `torch`, `transformers`, `timm` or `scipy` is imported. Another asserts that `LABELS` equals the snapshot's `id2label` order.
 - **Input integrity:** `validate_inputs` and `detect` share one checker for type, image size and threshold. `validate_dataset` rejects a record with missing keys, an out-of-range image, a box count different from the label count, a non-finite, empty or out-of-bounds box, or an unknown label. It reports classes that have no box as findings. `read_detection_records` refuses absolute file names and `..` segments. `detect` raises on a malformed backend detection, an unknown label or more than 300 detections.
 - **Adapter integrity:** `save_artifact` writes SafeTensors, not pickle, with the base identity, base-weights digest, class names and frozen prefixes in its header. `apply_artifact` refuses a different format, base identity or model key. It also refuses a different vocabulary, a different base digest, tensors the model does not have, and any missing trainable tensor.
@@ -209,7 +209,7 @@ The following uses are prohibited even where the model would work:
 - `config.json`: 4,430 bytes; `ConditionalDETRForObjectDetection`, `timm` `resnet50` backbone, 300 queries, 91 label slots, `focal_alpha` 0.25.
 - `preprocessor_config.json`: 301 bytes; `ConditionalDetrImageProcessor`, shorter side 800 px, longer side at most 1333 px, ImageNet normalisation.
 - `README.md`: 4,670 bytes; the upstream model card.
-- Loader: `ConditionalDetrForObjectDetection.from_pretrained(<verified dir>, local_files_only=True, trust_remote_code=False, use_pretrained_backbone=False, attn_implementation="eager")`, with `ConditionalDetrImageProcessor` from the same directory (on transformers 5 or later, `ConditionalDetrImageProcessorPil` through `AutoImageProcessor` with `backend="pil"`, the backend 4.57.6 used).
+- Loader: `ConditionalDetrForObjectDetection.from_pretrained(<verified dir>, local_files_only=True, trust_remote_code=False, attn_implementation="eager")` (plus `use_pretrained_backbone=False` on transformers 4.x), with `ConditionalDetrImageProcessor` from the same directory (on transformers 5 or later, `ConditionalDetrImageProcessorPil` through `AutoImageProcessor` with `backend="pil"`, the backend 4.57.6 used).
 
 ## Input/output contract
 
