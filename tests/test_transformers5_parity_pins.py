@@ -91,10 +91,14 @@ def test_pins_are_module_constants():
 
 
 @pytest.mark.parametrize("class_names", [None, ["sign", "light"]], ids=["coco-head", "re-headed"])
-def test_use_pretrained_backbone_is_passed_only_on_transformers_4(config_snapshot, model_from_config, class_names):
-    # transformers 5.x raises TypeError on this keyword at the real checkpoint load (the config-only build used
-    # here accepts any keyword, so the check is on the kwargs the pipeline passes).
-    ConditionalDetrDetectionPipeline.from_pretrained(device="cpu", weights_dir=config_snapshot, class_names=class_names)
+def test_use_pretrained_backbone_is_passed_only_on_transformers_4(
+    config_snapshot, model_from_config, class_names
+):
+    # transformers 5.x raises TypeError on this keyword at the real checkpoint load (the config-only build
+    # used here accepts any keyword, so the check is on the kwargs the pipeline passes).
+    ConditionalDetrDetectionPipeline.from_pretrained(
+        device="cpu", weights_dir=config_snapshot, class_names=class_names
+    )
     (kwargs,) = model_from_config
     if TRANSFORMERS_5:
         assert "use_pretrained_backbone" not in kwargs

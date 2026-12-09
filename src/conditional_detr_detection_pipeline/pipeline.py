@@ -2,9 +2,9 @@
 
 The class loads the processor and model only from a digest-verified local snapshot (``weights/<key>/``),
 always with ``trust_remote_code=False``: the Conditional DETR architecture comes from the pinned
-``transformers`` release, the backbone is the ``timm`` ResNet-50 the checkpoint's config names (its weights come
-from the snapshot and nothing else is fetched; transformers 4.x needs ``use_pretrained_backbone=False`` for that), the
-weights are SafeTensors, and no model-repository code is executed.
+``transformers`` release, the backbone is the ``timm`` ResNet-50 the checkpoint's config names (its weights
+come from the snapshot and nothing else is fetched; transformers 4.x needs ``use_pretrained_backbone=False``
+for that), the weights are SafeTensors, and no model-repository code is executed.
 
 Until ``tools/pin_snapshot.py`` has recorded an immutable revision and every file's SHA-256, the package
 refuses to stage, verify or load weights: an unpinned snapshot is never trusted.
@@ -198,9 +198,9 @@ def _transformers_major() -> int:
 def _backbone_load_kwargs() -> dict[str, Any]:
     """Keep the ResNet-50 backbone weights in the snapshot instead of fetching timm's.
 
-    transformers 4.x needs ``use_pretrained_backbone=False`` at load (without it, 4.57.6 tries to download the timm
-    backbone). 5.x removed the keyword from ConditionalDetrForObjectDetection.__init__ and raises a TypeError when it
-    is passed; its load reads the backbone from the snapshot on its own (0 missing keys).
+    transformers 4.x needs ``use_pretrained_backbone=False`` at load (without it, 4.57.6 tries to download the
+    timm backbone). 5.x removed the keyword from ConditionalDetrForObjectDetection.__init__ and raises a
+    TypeError when it is passed; its load reads the backbone from the snapshot on its own (0 missing keys).
     """
     return {"use_pretrained_backbone": False} if _transformers_major() < _PIL_BACKEND_FROM_MAJOR else {}
 
