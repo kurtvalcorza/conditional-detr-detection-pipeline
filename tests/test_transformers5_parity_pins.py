@@ -169,3 +169,51 @@ def test_the_registered_attention_is_4_57_6_order_eager(training):
     assert torch.equal(weights, ref)
     assert torch.equal(out, ref_out)
     assert out.shape == (2, 30, 8, 32)
+
+
+@pytest.mark.skipif(not TRANSFORMERS_5, reason="4.x applies the padding mask in its own eager attention")
+def test_the_registered_attention_builds_the_padding_mask_eager_builds():
+    # 5.x builds the attention mask only for names registered in AttentionMaskInterface; for any other name
+    # create_bidirectional_mask returns None and padded keys get attention.
+    import torch
+    from transformers import ConditionalDetrConfig
+    from transformers.masking_utils import create_bidirectional_mask
+
+    name = pipeline_module.model_attn_implementation()
+    embeds = torch.zeros(2, 6, 4)
+    padding = torch.tensor([[1, 1, 1, 1, 1, 1], [1, 1, 1, 1, 0, 0]])
+    masks = {}
+    for implementation in ("eager", name):
+        config = ConditionalDetrConfig()
+        config._attn_implementation = implementation
+        masks[implementation] = create_bidirectional_mask(
+            config=config, inputs_embeds=embeds, attention_mask=padding
+        )
+    assert masks[name] is not None
+    assert torch.equal(masks[name], masks["eager"])
+    assert bool((masks[name][1, 0, :, 4:] < -1e30).all())
+    assert bool((masks[name][0] == 0).all())
+
+
+@pytest.mark.skipif(not TRANSFORMERS_5, reason="4.x runs its own eager attention")
+def test_a_padded_batch_matches_stock_eager(config_snapshot, model_from_config):
+    # Two images of different aspect ratios share one padded batch; the registered attention must mask the
+    # padding as 5.x "eager" does (the two differ only in rounding, 4.57.6 order vs 5.x order).
+    import torch
+
+    pipe = ConditionalDetrDetectionPipeline.from_pretrained(
+        device="cpu", weights_dir=config_snapshot, class_names=["sign", "light"]
+    )
+    model = pipe.model.eval()
+    assert model.config._attn_implementation == pipeline_module.EAGER_457_ATTENTION
+    gen = torch.Generator().manual_seed(0)
+    pixel_values = torch.randn(2, 3, 96, 128, generator=gen)
+    pixel_mask = torch.ones(2, 96, 128, dtype=torch.long)
+    pixel_mask[1, :, 64:] = 0
+    pixel_values[1, :, :, 64:] = 0
+    with torch.no_grad():
+        registered = model(pixel_values=pixel_values, pixel_mask=pixel_mask).logits
+        model.set_attn_implementation("eager")
+        assert model.config._attn_implementation == "eager"
+        eager = model(pixel_values=pixel_values, pixel_mask=pixel_mask).logits
+    assert torch.allclose(registered, eager, atol=1e-4, rtol=0), (registered - eager).abs().max().item()

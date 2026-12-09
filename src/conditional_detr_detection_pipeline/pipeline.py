@@ -179,8 +179,9 @@ def is_pinned() -> bool:
 # transformers 4.57.6 -> 5.x compatibility. Four 5.x changes move this checkpoint's numbers, and both
 # loads below pin the 4.57.6 behaviour back:
 # 1. Attention: built from this checkpoint's config, ConditionalDetrForObjectDetection resolves to eager
-#    attention under 4.57.6 (the class had no SDPA path) and to sdpa under 5.20.2. Every model load passes
-#    attn_implementation="eager" (MODEL_ATTN_IMPLEMENTATION) so 5.x runs the attention 4.57.6 ran.
+#    attention under 4.57.6 (the class had no SDPA path) and to sdpa under 5.20.2. On 4.x every model load
+#    passes attn_implementation="eager" (MODEL_ATTN_IMPLEMENTATION); on 5.x it passes EAGER_457_ATTENTION
+#    (item 4), the same eager attention, so 5.x runs the attention 4.57.6 ran.
 # 2. Image processor: under 5.20.2 ConditionalDetrImageProcessor is the torchvision backend; its
 #    pixel_values differ from 4.57.6's by up to 0.0175 (normalised units). ConditionalDetrImageProcessorPil,
 #    which the 5.x auto loader returns for backend="pil", reproduces 4.57.6 exactly. 4.x has only the PIL
@@ -194,7 +195,9 @@ def is_pinned() -> bool:
 #    bmm(q * scaling, k^T); 5.x's eager_attention_forward scales after it, matmul(q, k^T) * scaling. The
 #    rounding differs (eval logits up to 8.6e-6 apart on CPU, then amplified by training). On 5.x the loads
 #    register and select EAGER_457_ATTENTION, the same eager attention in the 4.57.6 order; on CPU it gives
-#    eval logits bit-equal to 4.57.6.
+#    eval logits bit-equal to 4.57.6. 5.x builds the attention mask only for names registered in
+#    AttentionMaskInterface and passes None otherwise, so the name is registered there too, with the mask
+#    "eager" uses; without it the padded pixels of a mixed-size batch are attended to (logits up to 3.6 off).
 MODEL_ATTN_IMPLEMENTATION = "eager"
 EAGER_457_ATTENTION = "conditional_detr_eager_457"
 _PIL_BACKEND_FROM_MAJOR = 5
@@ -250,8 +253,10 @@ def model_attn_implementation() -> str:
     if _transformers_major() < _PIL_BACKEND_FROM_MAJOR:
         return MODEL_ATTN_IMPLEMENTATION
     from transformers import AttentionInterface
+    from transformers.masking_utils import AttentionMaskInterface, eager_mask
 
     AttentionInterface.register(EAGER_457_ATTENTION, _eager_457_attention)
+    AttentionMaskInterface.register(EAGER_457_ATTENTION, eager_mask)
     return EAGER_457_ATTENTION
 
 
