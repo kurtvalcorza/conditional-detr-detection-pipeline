@@ -176,14 +176,15 @@ def is_pinned() -> bool:
     return len(revision) == 40 and all(c in "0123456789abcdef" for c in revision)
 
 
-# transformers 4.57.6 -> 5.x compatibility. Two 5.x defaults move this checkpoint's numbers, and both loads below
-# pin the 4.57.6 behaviour back:
-# 1. Attention: built from this checkpoint's config, ConditionalDetrForObjectDetection resolves to eager attention
-#    under 4.57.6 (the class had no SDPA path) and to sdpa under 5.20.2. Every model load passes
-#    attn_implementation="eager" (MODEL_ATTN_IMPLEMENTATION) so 5.x runs the attention arithmetic 4.57.6 ran.
-# 2. Image processor: under 5.20.2 ConditionalDetrImageProcessor is the torchvision backend; its pixel_values differ
-#    from 4.57.6's by up to 0.0175 (normalised units). ConditionalDetrImageProcessorPil, which the 5.x auto loader
-#    returns for backend="pil", reproduces 4.57.6 exactly. 4.x has only the PIL processor, so it is loaded as before.
+# transformers 4.57.6 -> 5.x compatibility. Two 5.x defaults move this checkpoint's numbers, and both
+# loads below pin the 4.57.6 behaviour back:
+# 1. Attention: built from this checkpoint's config, ConditionalDetrForObjectDetection resolves to eager
+#    attention under 4.57.6 (the class had no SDPA path) and to sdpa under 5.20.2. Every model load passes
+#    attn_implementation="eager" (MODEL_ATTN_IMPLEMENTATION) so 5.x runs the attention 4.57.6 ran.
+# 2. Image processor: under 5.20.2 ConditionalDetrImageProcessor is the torchvision backend; its
+#    pixel_values differ from 4.57.6's by up to 0.0175 (normalised units). ConditionalDetrImageProcessorPil,
+#    which the 5.x auto loader returns for backend="pil", reproduces 4.57.6 exactly. 4.x has only the PIL
+#    processor, so it is loaded as before.
 MODEL_ATTN_IMPLEMENTATION = "eager"
 _PIL_BACKEND_FROM_MAJOR = 5
 
@@ -195,7 +196,7 @@ def _transformers_major() -> int:
 
 
 def load_image_processor(location: str | Path, **common: Any) -> Any:
-    """Load the snapshot's image processor on the PIL backend (as transformers 4.57.6 did); refuse any other."""
+    """Load the snapshot's image processor on the PIL backend, as 4.57.6 did; refuse any other backend."""
     if _transformers_major() < _PIL_BACKEND_FROM_MAJOR:
         from transformers import ConditionalDetrImageProcessor
 
@@ -208,7 +209,7 @@ def load_image_processor(location: str | Path, **common: Any) -> Any:
     name = type(processor).__name__
     if name != "ConditionalDetrImageProcessorPil":
         raise RuntimeError(
-            f"expected ConditionalDetrImageProcessorPil (the PIL backend transformers 4.57.6 used), got {name}"
+            f"expected ConditionalDetrImageProcessorPil (the PIL backend 4.57.6 used), got {name}"
         )
     return processor
 

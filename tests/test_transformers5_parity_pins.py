@@ -1,7 +1,8 @@
 """transformers 5.x parity pins: every load runs eager attention and the PIL image processor, as 4.57.6 did.
 
-No network and no weights: the snapshot is the repository's committed config.json and preprocessor_config.json,
-and the model load builds the architecture from that config instead of reading model.safetensors.
+No network and no weights: the snapshot is the repository's committed config.json and
+preprocessor_config.json, and the model load builds the architecture from that config instead of
+reading model.safetensors.
 """
 
 import hashlib
