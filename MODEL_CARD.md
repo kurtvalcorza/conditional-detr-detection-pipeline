@@ -209,7 +209,7 @@ The following uses are prohibited even where the model would work:
 - `config.json`: 4,430 bytes; `ConditionalDETRForObjectDetection`, `timm` `resnet50` backbone, 300 queries, 91 label slots, `focal_alpha` 0.25.
 - `preprocessor_config.json`: 301 bytes; `ConditionalDetrImageProcessor`, shorter side 800 px, longer side at most 1333 px, ImageNet normalisation.
 - `README.md`: 4,670 bytes; the upstream model card.
-- Loader: `ConditionalDetrForObjectDetection.from_pretrained(<verified dir>, local_files_only=True, trust_remote_code=False, use_pretrained_backbone=False)`, with `ConditionalDetrImageProcessor` from the same directory.
+- Loader: `ConditionalDetrForObjectDetection.from_pretrained(<verified dir>, local_files_only=True, trust_remote_code=False, use_pretrained_backbone=False, attn_implementation="eager")`, with `ConditionalDetrImageProcessor` from the same directory (on transformers 5 or later, `ConditionalDetrImageProcessorPil` through `AutoImageProcessor` with `backend="pil"`, the backend 4.57.6 used).
 
 ## Input/output contract
 
