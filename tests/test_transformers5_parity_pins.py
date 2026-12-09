@@ -63,8 +63,10 @@ def test_every_model_load_runs_eager_attention(config_snapshot, model_from_confi
     pipe = ConditionalDetrDetectionPipeline.from_pretrained(
         device="cpu", weights_dir=config_snapshot, class_names=class_names
     )
-    assert pipe.model.config._attn_implementation == "eager"
-    assert [kw.get("attn_implementation") for kw in model_from_config] == ["eager"]
+    # 5.x: the registered eager attention in 4.57.6's arithmetic order (scale the query, then bmm).
+    expected = pipeline_module.EAGER_457_ATTENTION if TRANSFORMERS_5 else "eager"
+    assert pipe.model.config._attn_implementation == expected
+    assert [kw.get("attn_implementation") for kw in model_from_config] == [expected]
 
 
 def test_the_loaded_image_processor_is_the_pil_backend(config_snapshot, model_from_config):
@@ -105,3 +107,65 @@ def test_use_pretrained_backbone_is_passed_only_on_transformers_4(
     else:
         assert kwargs["use_pretrained_backbone"] is False
 
+
+
+def _zero_dropout(model):
+    for module in model.modules():
+        for attr in ("dropout", "activation_dropout", "attention_dropout"):
+            if isinstance(getattr(module, attr, None), float):
+                setattr(module, attr, 0.0)
+
+
+@pytest.mark.parametrize("training", [True, False], ids=["train", "eval"])
+def test_a_forward_draws_from_the_default_generator_as_4_57_6_did(
+    config_snapshot, model_from_config, training
+):
+    # 4.57.6 drew one torch.rand([]) per encoder layer and per decoder layer in train mode (LayerDrop, rate
+    # 0.0) and none in eval mode; 5.x dropped the encoder draws. With dropout at 0 nothing else draws, so the
+    # generator state after one forward must equal the state after exactly those draws.
+    import torch
+
+    pipe = ConditionalDetrDetectionPipeline.from_pretrained(
+        device="cpu", weights_dir=config_snapshot, class_names=["sign", "light"]
+    )
+    model = pipe.model
+    _zero_dropout(model)
+    model.train(training)
+    pixel_values = torch.zeros(1, 3, 64, 64)
+    torch.manual_seed(0)
+    with torch.no_grad():
+        model(pixel_values=pixel_values, pixel_mask=torch.ones(1, 64, 64, dtype=torch.long))
+    after_forward = torch.get_rng_state()
+    torch.manual_seed(0)
+    if training:
+        for _ in range(model.config.encoder_layers + model.config.decoder_layers):
+            torch.rand([])
+    assert torch.equal(after_forward, torch.get_rng_state())
+
+
+@pytest.mark.skipif(not TRANSFORMERS_5, reason="4.x runs its own eager attention")
+@pytest.mark.parametrize("training", [False, True], ids=["eval", "train"])
+def test_the_registered_attention_is_4_57_6_order_eager(training):
+    # 4.57.6: bmm(q * scaling, k^T), mask, softmax, dropout, bmm(probs, v).
+    # 5.x eager: matmul(q, k^T) * scaling.
+    import torch
+    from transformers import AttentionInterface
+
+    name = pipeline_module.model_attn_implementation()
+    attention = AttentionInterface()[name]
+    module = torch.nn.Module().train(training)
+    gen = torch.Generator().manual_seed(0)
+    q, k, v = (torch.randn(2, 8, 30, 32, generator=gen) for _ in range(3))
+    mask = torch.zeros(2, 1, 30, 30)
+    mask[..., -3:] = torch.finfo(torch.float32).min
+    scaling = 32**-0.5
+    torch.manual_seed(1)
+    out, weights = attention(module, q, k, v, mask, scaling=scaling, dropout=0.1)
+    torch.manual_seed(1)
+    ref = torch.bmm((q * scaling).reshape(16, 30, 32), k.reshape(16, 30, 32).transpose(1, 2))
+    ref = torch.nn.functional.softmax(ref.view(2, 8, 30, 30) + mask, dim=-1)
+    ref = torch.nn.functional.dropout(ref, p=0.1, training=training)
+    ref_out = torch.bmm(ref.reshape(16, 30, 30), v.reshape(16, 30, 32)).view(2, 8, 30, 32).transpose(1, 2)
+    assert torch.equal(weights, ref)
+    assert torch.equal(out, ref_out)
+    assert out.shape == (2, 30, 8, 32)
