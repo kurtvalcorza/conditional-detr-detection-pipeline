@@ -176,6 +176,43 @@ def is_pinned() -> bool:
     return len(revision) == 40 and all(c in "0123456789abcdef" for c in revision)
 
 
+# transformers 4.57.6 -> 5.x compatibility. Two 5.x defaults move this checkpoint's numbers, and both loads below
+# pin the 4.57.6 behaviour back:
+# 1. Attention: built from this checkpoint's config, ConditionalDetrForObjectDetection resolves to eager attention
+#    under 4.57.6 (the class had no SDPA path) and to sdpa under 5.20.2. Every model load passes
+#    attn_implementation="eager" (MODEL_ATTN_IMPLEMENTATION) so 5.x runs the attention arithmetic 4.57.6 ran.
+# 2. Image processor: under 5.20.2 ConditionalDetrImageProcessor is the torchvision backend; its pixel_values differ
+#    from 4.57.6's by up to 0.0175 (normalised units). ConditionalDetrImageProcessorPil, which the 5.x auto loader
+#    returns for backend="pil", reproduces 4.57.6 exactly. 4.x has only the PIL processor, so it is loaded as before.
+MODEL_ATTN_IMPLEMENTATION = "eager"
+_PIL_BACKEND_FROM_MAJOR = 5
+
+
+def _transformers_major() -> int:
+    import transformers
+
+    return int(transformers.__version__.split(".", 1)[0])
+
+
+def load_image_processor(location: str | Path, **common: Any) -> Any:
+    """Load the snapshot's image processor on the PIL backend (as transformers 4.57.6 did); refuse any other."""
+    if _transformers_major() < _PIL_BACKEND_FROM_MAJOR:
+        from transformers import ConditionalDetrImageProcessor
+
+        return ConditionalDetrImageProcessor.from_pretrained(str(location), **common)
+    from transformers import AutoImageProcessor
+
+    # The class-level loader rejects backend= on 5.20.2 (ConditionalDetrImageProcessor.backend has no setter);
+    # the auto loader accepts it and returns the Pil class.
+    processor = AutoImageProcessor.from_pretrained(str(location), backend="pil", **common)
+    name = type(processor).__name__
+    if name != "ConditionalDetrImageProcessorPil":
+        raise RuntimeError(
+            f"expected ConditionalDetrImageProcessorPil (the PIL backend transformers 4.57.6 used), got {name}"
+        )
+    return processor
+
+
 def _require_pinned(action: str) -> None:
     if not is_pinned():
         raise RuntimeError(
@@ -652,11 +689,11 @@ class ConditionalDetrDetectionPipeline:
         names = _check_class_names(class_names) if class_names is not None else LABELS
 
         import torch
-        from transformers import ConditionalDetrForObjectDetection, ConditionalDetrImageProcessor
+        from transformers import ConditionalDetrForObjectDetection
 
         resolved_device = device or ("cuda:0" if torch.cuda.is_available() else "cpu")
         common = {"trust_remote_code": False, "local_files_only": True}
-        processor = ConditionalDetrImageProcessor.from_pretrained(str(root), **common)
+        processor = load_image_processor(root, **common)
         base_digest = _sha256(root / "model.safetensors") if (root / "model.safetensors").is_file() else None
 
         reinitialised: tuple[str, ...] = ()
@@ -672,6 +709,7 @@ class ConditionalDetrDetectionPipeline:
                 label2id={name: i for i, name in enumerate(names)},
                 ignore_mismatched_sizes=True,
                 use_pretrained_backbone=False,
+                attn_implementation=MODEL_ATTN_IMPLEMENTATION,  # 5.x defaults to sdpa; 4.57.6 ran eager
                 **common,
             )
             torch.nn.init.constant_(
@@ -680,7 +718,10 @@ class ConditionalDetrDetectionPipeline:
             reinitialised = ("class_labels_classifier.weight", "class_labels_classifier.bias")
         else:
             model = ConditionalDetrForObjectDetection.from_pretrained(
-                str(root), use_pretrained_backbone=False, **common
+                str(root),
+                use_pretrained_backbone=False,
+                attn_implementation=MODEL_ATTN_IMPLEMENTATION,  # 5.x defaults to sdpa; 4.57.6 ran eager
+                **common,
             )
 
         model = model.to(resolved_device).eval()
