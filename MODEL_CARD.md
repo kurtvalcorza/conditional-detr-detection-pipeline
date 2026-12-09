@@ -209,7 +209,7 @@ The following uses are prohibited even where the model would work:
 - `config.json`: 4,430 bytes; `ConditionalDETRForObjectDetection`, `timm` `resnet50` backbone, 300 queries, 91 label slots, `focal_alpha` 0.25.
 - `preprocessor_config.json`: 301 bytes; `ConditionalDetrImageProcessor`, shorter side 800 px, longer side at most 1333 px, ImageNet normalisation.
 - `README.md`: 4,670 bytes; the upstream model card.
-- Loader: `ConditionalDetrForObjectDetection.from_pretrained(<verified dir>, local_files_only=True, trust_remote_code=False, attn_implementation="eager")` (plus `use_pretrained_backbone=False` on transformers 4.x), with `ConditionalDetrImageProcessor` from the same directory (on transformers 5 or later, `ConditionalDetrImageProcessorPil` through `AutoImageProcessor` with `backend="pil"`, the backend 4.57.6 used).
+- Loader: `ConditionalDetrForObjectDetection.from_pretrained(<verified dir>, local_files_only=True, trust_remote_code=False, attn_implementation="eager")` (plus `use_pretrained_backbone=False` on transformers 4.x; on transformers 5 or later `attn_implementation="conditional_detr_eager_457"`, eager attention in 4.57.6's arithmetic order, and one `torch.rand([])` per encoder layer in train mode, the draw 4.57.6's LayerDrop made), with `ConditionalDetrImageProcessor` from the same directory (on transformers 5 or later, `ConditionalDetrImageProcessorPil` through `AutoImageProcessor` with `backend="pil"`, the backend 4.57.6 used).
 
 ## Input/output contract
 
