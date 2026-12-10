@@ -2,9 +2,9 @@
 
 The class loads the processor and model only from a digest-verified local snapshot (``weights/<key>/``),
 always with ``trust_remote_code=False``: the Conditional DETR architecture comes from the pinned
-``transformers`` release, the backbone is the ``timm`` ResNet-50 the checkpoint's config names (built with
-``use_pretrained_backbone=False``, so its weights come from the snapshot and nothing else is fetched), the
-weights are SafeTensors, and no model-repository code is executed.
+``transformers`` release, the backbone is the ``timm`` ResNet-50 the checkpoint's config names (its weights
+come from the snapshot and nothing else is fetched; transformers 4.x needs ``use_pretrained_backbone=False``
+for that), the weights are SafeTensors, and no model-repository code is executed.
 
 Until ``tools/pin_snapshot.py`` has recorded an immutable revision and every file's SHA-256, the package
 refuses to stage, verify or load weights: an unpinned snapshot is never trusted.
@@ -174,6 +174,132 @@ def is_pinned() -> bool:
     """True once MODEL_REVISION names an immutable 40-hex commit."""
     revision = MODEL_REVISION
     return len(revision) == 40 and all(c in "0123456789abcdef" for c in revision)
+
+
+# transformers 4.57.6 -> 5.x compatibility. Four 5.x changes move this checkpoint's numbers, and both
+# loads below pin the 4.57.6 behaviour back:
+# 1. Attention: built from this checkpoint's config, ConditionalDetrForObjectDetection resolves to eager
+#    attention under 4.57.6 (the class had no SDPA path) and to sdpa under 5.20.2. On 4.x every model load
+#    passes attn_implementation="eager" (MODEL_ATTN_IMPLEMENTATION); on 5.x it passes EAGER_457_ATTENTION
+#    (item 4), the same eager attention, so 5.x runs the attention 4.57.6 ran.
+# 2. Image processor: under 5.20.2 ConditionalDetrImageProcessor is the torchvision backend; its
+#    pixel_values differ from 4.57.6's by up to 0.0175 (normalised units). ConditionalDetrImageProcessorPil,
+#    which the 5.x auto loader returns for backend="pil", reproduces 4.57.6 exactly. 4.x has only the PIL
+#    processor, so it is loaded as before.
+# 3. Random stream in training: 4.57.6's encoder drew one torch.rand([]) per encoder layer in train mode for
+#    LayerDrop (encoder_layerdrop is 0.0 here, so no layer was ever skipped); 5.x removed that draw. The
+#    dropout masks after it then come from a shifted stream, and on CPU the first fine-tuning loss already
+#    differs (1.6347 under 4.57.6, 1.6246 under 5.20.2, seed 0). restore_encoder_layerdrop_draws puts the
+#    draw back on 5.x, from the same default generator, without changing what the encoder computes.
+# 4. Attention arithmetic: 4.57.6's eager attention scaled the query before the score product,
+#    bmm(q * scaling, k^T); 5.x's eager_attention_forward scales after it, matmul(q, k^T) * scaling. The
+#    rounding differs (eval logits up to 8.6e-6 apart on CPU, then amplified by training). On 5.x the loads
+#    register and select EAGER_457_ATTENTION, the same eager attention in the 4.57.6 order; on CPU it gives
+#    eval logits bit-equal to 4.57.6. 5.x builds the attention mask only for names registered in
+#    AttentionMaskInterface and passes None otherwise, so the name is registered there too, with the mask
+#    "eager" uses; without it the padded pixels of a mixed-size batch are attended to (logits up to 3.6 off).
+MODEL_ATTN_IMPLEMENTATION = "eager"
+EAGER_457_ATTENTION = "conditional_detr_eager_457"
+_PIL_BACKEND_FROM_MAJOR = 5
+
+
+def _transformers_major() -> int:
+    import transformers
+
+    return int(transformers.__version__.split(".", 1)[0])
+
+
+def _backbone_load_kwargs() -> dict[str, Any]:
+    """Keep the ResNet-50 backbone weights in the snapshot instead of fetching timm's.
+
+    transformers 4.x needs ``use_pretrained_backbone=False`` at load (without it, 4.57.6 tries to download the
+    timm backbone). 5.x removed the keyword from ConditionalDetrForObjectDetection.__init__ and raises a
+    TypeError when it is passed; its load reads the backbone from the snapshot on its own (0 missing keys).
+    """
+    return {"use_pretrained_backbone": False} if _transformers_major() < _PIL_BACKEND_FROM_MAJOR else {}
+
+
+def _eager_457_attention(
+    module: Any,
+    query: Any,
+    key: Any,
+    value: Any,
+    attention_mask: Any,
+    scaling: float | None = None,
+    dropout: float = 0.0,
+    **kwargs: Any,
+) -> tuple[Any, Any]:
+    """Eager attention in 4.57.6's order: scale the query, then bmm over (batch * heads); 5.x's signature."""
+    import torch
+
+    if scaling is None:
+        scaling = query.size(-1) ** -0.5
+    batch, heads, q_len, head_dim = query.shape
+    k_len = key.shape[2]
+    weights = torch.bmm(
+        (query * scaling).reshape(batch * heads, q_len, head_dim),
+        key.reshape(batch * heads, k_len, key.shape[3]).transpose(1, 2),
+    ).view(batch, heads, q_len, k_len)
+    if attention_mask is not None:
+        weights = weights + attention_mask
+    weights = torch.nn.functional.softmax(weights, dim=-1)
+    weights = torch.nn.functional.dropout(weights, p=dropout, training=module.training)
+    output = torch.bmm(weights.reshape(batch * heads, q_len, k_len), value.reshape(batch * heads, k_len, -1))
+    return output.view(batch, heads, q_len, -1).transpose(1, 2).contiguous(), weights
+
+
+def model_attn_implementation() -> str:
+    """The attention every load selects: "eager" on 4.x, the registered 4.57.6-order eager on 5.x."""
+    if _transformers_major() < _PIL_BACKEND_FROM_MAJOR:
+        return MODEL_ATTN_IMPLEMENTATION
+    from transformers import AttentionInterface
+    from transformers.masking_utils import AttentionMaskInterface, eager_mask
+
+    AttentionInterface.register(EAGER_457_ATTENTION, _eager_457_attention)
+    AttentionMaskInterface.register(EAGER_457_ATTENTION, eager_mask)
+    return EAGER_457_ATTENTION
+
+
+def _draw_like_layerdrop(module: Any, args: Any) -> None:
+    import torch
+
+    if module.training:
+        torch.rand([])
+
+
+def restore_encoder_layerdrop_draws(model: Any) -> Any:
+    """On transformers 5.x, draw ``torch.rand([])`` before each encoder layer in train mode, as 4.57.6 did.
+
+    The draw's value is unused (``encoder_layerdrop`` is 0.0, so 4.57.6 never skipped a layer); it keeps the
+    default generator, and so every dropout mask after it, on the 4.57.6 stream. A no-op on 4.x, which draws
+    on its own, and idempotent.
+    """
+    if _transformers_major() < _PIL_BACKEND_FROM_MAJOR:
+        return model
+    for layer in model.model.encoder.layers:
+        if not getattr(layer, "_layerdrop_draw_restored", False):
+            layer.register_forward_pre_hook(_draw_like_layerdrop)
+            layer._layerdrop_draw_restored = True
+    return model
+
+
+def load_image_processor(location: str | Path, **common: Any) -> Any:
+    """Load the snapshot's image processor on the PIL backend, as 4.57.6 did; refuse any other backend."""
+    if _transformers_major() < _PIL_BACKEND_FROM_MAJOR:
+        from transformers import ConditionalDetrImageProcessor
+
+        return ConditionalDetrImageProcessor.from_pretrained(str(location), **common)
+    from transformers import AutoImageProcessor
+
+    # The class-level loader rejects backend= on 5.20.2 (ConditionalDetrImageProcessor.backend has no setter);
+    # the auto loader accepts it and returns the Pil class.
+    processor = AutoImageProcessor.from_pretrained(str(location), backend="pil", **common)
+    name = type(processor).__name__
+    if name != "ConditionalDetrImageProcessorPil":
+        raise RuntimeError(
+            f"expected ConditionalDetrImageProcessorPil (the PIL backend 4.57.6 used), got {name}"
+        )
+    return processor
 
 
 def _require_pinned(action: str) -> None:
@@ -652,11 +778,11 @@ class ConditionalDetrDetectionPipeline:
         names = _check_class_names(class_names) if class_names is not None else LABELS
 
         import torch
-        from transformers import ConditionalDetrForObjectDetection, ConditionalDetrImageProcessor
+        from transformers import ConditionalDetrForObjectDetection
 
         resolved_device = device or ("cuda:0" if torch.cuda.is_available() else "cpu")
         common = {"trust_remote_code": False, "local_files_only": True}
-        processor = ConditionalDetrImageProcessor.from_pretrained(str(root), **common)
+        processor = load_image_processor(root, **common)
         base_digest = _sha256(root / "model.safetensors") if (root / "model.safetensors").is_file() else None
 
         reinitialised: tuple[str, ...] = ()
@@ -671,7 +797,8 @@ class ConditionalDetrDetectionPipeline:
                 id2label=dict(enumerate(names)),
                 label2id={name: i for i, name in enumerate(names)},
                 ignore_mismatched_sizes=True,
-                use_pretrained_backbone=False,
+                **_backbone_load_kwargs(),
+                attn_implementation=model_attn_implementation(),  # 5.x defaults to sdpa; 4.57.6 ran eager
                 **common,
             )
             torch.nn.init.constant_(
@@ -680,10 +807,13 @@ class ConditionalDetrDetectionPipeline:
             reinitialised = ("class_labels_classifier.weight", "class_labels_classifier.bias")
         else:
             model = ConditionalDetrForObjectDetection.from_pretrained(
-                str(root), use_pretrained_backbone=False, **common
+                str(root),
+                **_backbone_load_kwargs(),
+                attn_implementation=model_attn_implementation(),  # 5.x defaults to sdpa; 4.57.6 ran eager
+                **common,
             )
 
-        model = model.to(resolved_device).eval()
+        model = restore_encoder_layerdrop_draws(model).to(resolved_device).eval()
         return cls(
             model=model,
             processor=processor,
